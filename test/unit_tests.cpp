@@ -7,32 +7,44 @@
 #include <ranges>
 #include <sph/ranges/views/zstd_decode.h>
 #include <sph/ranges/views/zstd_encode.h>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "doctest_util.h"
 namespace
 {
-	class wont_compile
+	struct wont_compile
 	{
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-private-field"
-#pragma clang diagnostic ignored "-Wunknown-attributes"
-#pragma clang diagnostic ignored "-Wunused-member-function"
-#endif
-        [[no_unique_address]] std::array<uint8_t, 1> data_{};
 		size_t value_;
-    public:
 		wont_compile(size_t v) : value_{ v }{}
         wont_compile(wont_compile const&) = default;
         wont_compile(wont_compile&&) = default;
-		virtual ~wont_compile(){} // virtual function makes it non-standard layout
+		~wont_compile() {} // Standard-layout, but intentionally not trivially copyable.
         auto operator=(wont_compile const&) -> wont_compile & = default;
         auto operator=(wont_compile&&) -> wont_compile & = default;
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
     };
+
+	template<typename R, typename T = uint8_t>
+	concept can_zstd_encode_as = requires(R&& range)
+	{
+		std::forward<R>(range) | sph::views::zstd_encode<T>();
+	};
+
+	template<typename R, typename T = uint8_t>
+	concept can_zstd_decode_as = requires(R&& range)
+	{
+		std::forward<R>(range) | sph::views::zstd_decode<T>();
+	};
+
+	static_assert(std::is_standard_layout_v<wont_compile>);
+	static_assert(!std::is_trivially_copyable_v<wont_compile>);
+	static_assert(can_zstd_encode_as<std::array<uint8_t, 4>>);
+	static_assert(!can_zstd_encode_as<std::array<wont_compile, 4>>);
+	static_assert(!can_zstd_encode_as<std::array<uint8_t, 4>, wont_compile>);
+	static_assert(can_zstd_decode_as<std::array<uint8_t, 4>>);
+	static_assert(!can_zstd_decode_as<std::array<wont_compile, 4>>);
+	static_assert(!can_zstd_decode_as<std::array<uint8_t, 4>, wont_compile>);
 
 	/**
 	 * Lightly ported from the example code https://github.com/facebook/zstd/blob/dev/examples/streaming_compression.c
@@ -454,15 +466,5 @@ TEST_CASE("zstd.encode_decode")
 			auto [t, c] {v};
 			CHECK_EQ(t, c);
 		});
-    fmt::print("{} {}/{}, {:0.5f} seconds\n", get_current_test_name(), get_current_test_assert_count() - get_current_test_assert_failed_count(), get_current_test_assert_count(), get_current_test_elapsed());
-}
-
-
-TEST_CASE("zstd.wont_compile")
-{
-	[[maybe_unused]] std::array<wont_compile, 4> a{ {wont_compile{1}, wont_compile{2}, wont_compile{3}, wont_compile{4}} };
-    // [[maybe_unused]] auto encoded{ a | sph::views::zstd_encode() };
-	[[maybe_unused]] std::array<uint8_t, 8> b{ {1, 2, 3, 4, 5, 6, 7, 8} };
-    // [[maybe_unused]] auto decoded{ b | sph::views::zstd_decode<wont_compile>() };
     fmt::print("{} {}/{}, {:0.5f} seconds\n", get_current_test_name(), get_current_test_assert_count() - get_current_test_assert_failed_count(), get_current_test_assert_count(), get_current_test_elapsed());
 }

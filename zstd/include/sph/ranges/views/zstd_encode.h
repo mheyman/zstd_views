@@ -3,10 +3,24 @@
 #include <format>
 #include <ranges>
 #include <stdexcept>
+#include <sph/ranges/views/detail/zstd_concepts.h>
 #include <sph/ranges/views/detail/zstd_compress.h>
+#include <sph/ranges/views/detail/zstd_platform.h>
 
 namespace sph::ranges::views
 {
+    /**
+     * @brief A range and output type accepted by the Zstandard encoder.
+     *
+     * Both input and output values are handled through their object representations, so they must be
+     * trivially copyable. Keeping this as a named concept also makes failed adaptor diagnostics useful
+     * inside requires-expressions.
+     */
+    template<typename R, typename T>
+    concept zstd_encodable_range =
+        zstd_range_with_trivially_copyable_values<R> &&
+        zstd_trivially_copyable_value<T>;
+
     namespace detail
     {
         /**
@@ -14,8 +28,8 @@ namespace sph::ranges::views
          * @tparam R The input range type.
          * @tparam T The output range value type.
          */
-        template<std::ranges::viewable_range R, typename T>
-            requires std::ranges::input_range<R> && std::is_standard_layout_v<T> && std::is_standard_layout_v<std::remove_cvref_t<std::ranges::range_value_t<R>>>
+        template<typename R, typename T>
+            requires zstd_encodable_range<R, T>
         class zstd_encode_view : public std::ranges::view_interface<zstd_encode_view<R, T>> {
             R input_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
             int compression_level_;
@@ -77,14 +91,7 @@ namespace sph::ranges::views
                 // only need skippable_frame_ if sizeof(value_type) > 1
                 struct empty {};
                 using skippable_frame_t = std::conditional_t<sizeof(value_type) == 1, empty, std::optional<std::vector<uint8_t>>>;
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunknown-attributes"
-#endif
-                [[no_unique_address]] skippable_frame_t skippable_frame_{};
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
+                SPH_NO_UNIQUE_ADDRESS skippable_frame_t skippable_frame_{};
                 bool reading_complete_{ false };
                 bool compressing_complete_{ false };
                 bool at_end_{ false };
@@ -420,7 +427,8 @@ namespace sph::ranges::views
             sentinel end() const { return sentinel{}; }
         };
 
-        template<std::ranges::viewable_range R, typename T = uint8_t>
+        template<typename R, typename T = uint8_t>
+            requires zstd_encodable_range<R, T>
         zstd_encode_view(R&&) -> zstd_encode_view<R, T>;
 
         /**
@@ -433,8 +441,19 @@ namespace sph::ranges::views
             int compression_level_;
         public:
             explicit zstd_encode_fn(int compression_level) : compression_level_{compression_level}{}
-            template <std::ranges::viewable_range R>
-            [[nodiscard]] constexpr auto operator()(R&& range) const -> zstd_encode_view<std::views::all_t<R>, T>
+
+            // This overload keeps the Zstandard constraint visible instead of leaving a failed pipe
+            // expression to report only the standard library's generic "no operator |" diagnostic.
+            template <typename R>
+                requires zstd_encodable_range<R, T>
+            [[nodiscard]] friend constexpr auto operator|(R&& range, zstd_encode_fn adaptor)
+            {
+                return adaptor(std::forward<R>(range));
+            }
+
+            template <typename R>
+                requires zstd_encodable_range<R, T>
+            [[nodiscard]] constexpr auto operator()(R&& range) const
             {
                 return zstd_encode_view<std::views::all_t<R>, T>(compression_level_, std::views::all(std::forward<R>(range)));
             }
@@ -448,6 +467,19 @@ namespace sph::views
 	 * A range adaptor that represents view of an underlying sequence after
 	 * applying zstd compression to each element.
 	 *
+     * @code
+     * std::string_view const text{"compress me"};
+     * auto const compressed{
+     *     text
+     *     | sph::views::zstd_encode()
+     *     | std::ranges::to<std::vector<uint8_t>>()
+     * };
+     * @endcode
+     *
+     * The adaptor is lazy. Input elements are read through their object representations and the
+     * compressed byte stream is grouped into values of T. When sizeof(T) is greater than one, a
+     * Zstandard skippable frame may be appended so the stream ends on a complete T value.
+     *
      * Where the fastest compression occurs varies widely depending on the
      * compressibility of the content. If the content can be easily compressed,
      * you may get the fastest compression between -100 and -25. If the content

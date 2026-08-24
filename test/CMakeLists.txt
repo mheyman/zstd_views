@@ -3,6 +3,84 @@ include (GNUInstallDirs)
 
 find_package(doctest CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
+find_package(zstd CONFIG REQUIRED)
+
+function(expect_compile_failure name source expected_diagnostic)
+	set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+	set(source_path "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/${source}")
+	get_target_property(zstd_include_directories zstd::libzstd INTERFACE_INCLUDE_DIRECTORIES)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_path}")
+	message(CHECK_START "Checking compile failure: ${name}")
+
+	try_compile(
+		compiled
+		SOURCES "${source_path}"
+		LOG_DESCRIPTION "Expected compile failure: ${name}"
+		NO_CACHE
+		CMAKE_FLAGS
+			"-DINCLUDE_DIRECTORIES:STRING=${PROJECT_SOURCE_DIR}/zstd/include;${zstd_include_directories}"
+		CXX_STANDARD 23
+		CXX_STANDARD_REQUIRED ON
+		CXX_EXTENSIONS OFF
+		OUTPUT_VARIABLE compiler_output
+	)
+
+	message(STATUS "  ${compiler_output}")
+
+	if(compiled)
+		message(CHECK_FAIL "compilation unexpectedly succeeded")
+		message(SEND_ERROR "${name}: compilation unexpectedly succeeded")
+	elseif(NOT compiler_output MATCHES "${expected_diagnostic}")
+		message(CHECK_FAIL "expected diagnostic was not found")
+		message(SEND_ERROR
+			"${name}: compilation failed without expected diagnostic '${expected_diagnostic}'\n"
+			"${compiler_output}"
+		)
+	else()
+		message(CHECK_PASS "failed with expected diagnostic '${expected_diagnostic}'")
+	endif()
+endfunction()
+
+expect_compile_failure(
+	encode_non_range
+	encode_non_range.cpp
+	"zstd_viewable_input_range"
+)
+expect_compile_failure(
+	encode_non_range_direct
+	encode_non_range_direct.cpp
+	"zstd_viewable_input_range"
+)
+expect_compile_failure(
+	encode_non_trivially_copyable_input
+	encode_non_trivially_copyable_input.cpp
+	"zstd_range_with_trivially_copyable_values"
+)
+expect_compile_failure(
+	encode_non_trivially_copyable_output
+	encode_non_trivially_copyable_output.cpp
+	"zstd_trivially_copyable_value"
+)
+expect_compile_failure(
+	decode_non_range
+	decode_non_range.cpp
+	"zstd_viewable_input_range"
+)
+expect_compile_failure(
+	decode_non_range_direct
+	decode_non_range_direct.cpp
+	"zstd_viewable_input_range"
+)
+expect_compile_failure(
+	decode_non_trivially_copyable_input
+	decode_non_trivially_copyable_input.cpp
+	"zstd_range_with_trivially_copyable_values"
+)
+expect_compile_failure(
+	decode_non_trivially_copyable_output
+	decode_non_trivially_copyable_output.cpp
+	"zstd_trivially_copyable_value"
+)
 
 add_executable(unit_tests)
 
@@ -54,4 +132,3 @@ target_link_libraries(
 		doctest::doctest
 		fmt::fmt
 )
-

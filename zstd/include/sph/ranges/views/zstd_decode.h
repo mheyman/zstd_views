@@ -2,10 +2,23 @@
 #include <format>
 #include <ranges>
 #include <stdexcept>
+#include <sph/ranges/views/detail/zstd_concepts.h>
 #include <sph/ranges/views/detail/zstd_decompress.h>
 
 namespace sph::ranges::views
 {
+    /**
+     * @brief A range and output type accepted by the Zstandard decoder.
+     *
+     * Compressed input elements and decoded output values are handled bytewise and must therefore be
+     * trivially copyable. Callers are responsible for choosing a T for which the decoded bytes form
+     * valid values.
+     */
+    template<typename R, typename T>
+    concept zstd_decodable_range =
+        zstd_range_with_trivially_copyable_values<R> &&
+        zstd_trivially_copyable_value<T>;
+
     namespace detail
     {
         /**
@@ -13,8 +26,8 @@ namespace sph::ranges::views
          * @tparam R The type of the range that holds a zstd compressed stream.
          * @tparam T The type to decompress into.
          */
-        template<std::ranges::viewable_range R, typename T>
-            requires std::ranges::input_range<R> && std::is_standard_layout_v<T>&& std::is_standard_layout_v<std::remove_cvref_t<std::ranges::range_value_t<R>>>
+        template<typename R, typename T>
+            requires zstd_decodable_range<R, T>
         class zstd_decode_view : public std::ranges::view_interface<zstd_decode_view<R, T>> {
             R input_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
             int window_log_max_;
@@ -361,7 +374,8 @@ namespace sph::ranges::views
             sentinel end() const { return sentinel{}; }
         };
 
-        template<std::ranges::viewable_range R, typename T = uint8_t>
+        template<typename R, typename T = uint8_t>
+            requires zstd_decodable_range<R, T>
         zstd_decode_view(R&&) -> zstd_decode_view<R, T>;
 
         /**
@@ -374,8 +388,18 @@ namespace sph::ranges::views
             int window_log_max_;
         public:
             explicit zstd_decode_fn(int window_log_max = 0) : window_log_max_{ window_log_max } {}
-            template <std::ranges::viewable_range R>
-            [[nodiscard]] constexpr auto operator()(R&& range) const -> zstd_decode_view<std::views::all_t<R>, T>
+
+            // Keep failed Zstandard requirements visible at the pipe expression's call site.
+            template <typename R>
+                requires zstd_decodable_range<R, T>
+            [[nodiscard]] friend constexpr auto operator|(R&& range, zstd_decode_fn adaptor)
+            {
+                return adaptor(std::forward<R>(range));
+            }
+
+            template <typename R>
+                requires zstd_decodable_range<R, T>
+            [[nodiscard]] constexpr auto operator()(R&& range) const
             {
                 return zstd_decode_view<std::views::all_t<R>, T>(window_log_max_, std::views::all(std::forward<R>(range)));
             }
@@ -387,6 +411,18 @@ namespace sph::views
 {
 	/**
      * A range adaptor that represents view of an underlying sequence after applying zstd decompression to each element.
+     *
+     * @code
+     * auto const restored{
+     *     compressed
+     *     | sph::views::zstd_decode()
+     *     | std::ranges::to<std::vector<uint8_t>>()
+     * };
+     * @endcode
+     *
+     * Decompression is lazy and errors are reported as the view is consumed. The input range may group
+     * compressed bytes into any trivially copyable element type; the resulting byte stream is regrouped
+     * into values of T.
      *
      * Will fail to decompress and throw a std::invalid_argument if the provided range does not represent a valid zstd compressed stream.
      * 

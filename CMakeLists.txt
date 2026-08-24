@@ -1,7 +1,7 @@
 ﻿# CMakeList.txt : Top-level CMake project file, do global configuration
 # and include sub-projects here.
 #
-cmake_minimum_required (VERSION 3.8)
+cmake_minimum_required (VERSION 3.28)
 option(DEVELOPER_MODE "Build tests, warnings as errors" ON)
 if(DEVELOPER_MODE)
   list(APPEND VCPKG_MANIFEST_FEATURES "tests")

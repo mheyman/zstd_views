@@ -25,7 +25,7 @@ function(expect_compile_failure name source expected_diagnostic)
 		OUTPUT_VARIABLE compiler_output
 	)
 
-	message(STATUS "  ${compiler_output}")
+	# message(STATUS "  ${compiler_output}")
 
 	if(compiled)
 		message(CHECK_FAIL "compilation unexpectedly succeeded")
